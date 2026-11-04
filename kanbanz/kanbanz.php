@@ -3,7 +3,7 @@
  * Plugin Name: Kanbanz
  * Plugin URI: https://kanbanz.com
  * Description: Powerful kanban board plugin with task management, department boards, and Deskuss ticket integration.
- * Version: 1.0.2
+ * Version: 1.0.3
  * Author: Deskuss
  * Author URI: https://deskuss.com
  * License: GPLv2 or later
@@ -18,7 +18,7 @@ if(defined('KANBANZ_FILE')) return;
 
 define('KANBANZ_FILE', __FILE__);
 define('KANBANZ_BASE', plugin_basename(KANBANZ_FILE));
-define('KANBANZ_VERSION', '1.0.2');
+define('KANBANZ_VERSION', '1.0.3');
 define('KANBANZ_DIR', dirname(KANBANZ_FILE));
 define('KANBANZ_URL', plugins_url('', KANBANZ_FILE));
 define('KANBANZ_SLUG', 'kanbanz');

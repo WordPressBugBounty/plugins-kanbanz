@@ -2824,7 +2824,8 @@
 				ajax('kanbanz_save_board_settings', {
 					board_id: KZ.config.board_id,
 					completion_mode: mode,
-					allowed_staff: allowedStaff
+					allowed_staff: allowedStaff,
+					allowed_staff_present: 1
 				}, function(res) {
 					if (res && res.success) {
 						KZ.Toast.success(res.data.message || t('saved', 'Saved'));
@@ -2856,6 +2857,7 @@
 				ajax('kanbanz_save_board_settings', {
 					board_id: KZ.config.board_id,
 					board_managers: selectedMgrs,
+					board_managers_present: 1,
 					dept_id: deptId
 				}, function(res) {
 					if (res && res.success) {
@@ -3892,7 +3894,7 @@
 			item.addEventListener('click', function() {
 				var taskId = this.dataset.taskId;
 				var boardId = this.dataset.boardId;
-				var nId = parseInt(this.dataset.id);
+				var nId = this.dataset.id;
 				KZ.markNotificationsRead([nId]);
 				if (taskId) {
 					KZ.openTask(parseInt(taskId));
@@ -3937,7 +3939,9 @@
 					}
 				}
 				var items = document.querySelectorAll('.kanbanz-notification-item--unread');
-				items.forEach(function(el) { el.classList.remove('kanbanz-notification-item--unread'); });
+				items.forEach(function(el) {
+					if (!ids || !ids.length || ids.indexOf(el.dataset.id) !== -1) el.classList.remove('kanbanz-notification-item--unread');
+				});
 			}
 		});
 	};

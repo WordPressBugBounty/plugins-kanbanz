@@ -4,7 +4,7 @@ Tags: kanban, project management, task management, task-tracking, productivity
 Requires at least: 5.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.2
+Stable tag: 1.0.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -112,6 +112,14 @@ Nothing is deleted. Boards and tasks are stored as custom post types and remain 
 6. The settings screen, with notification and permission options.
 
 == Changelog ==
+
+= 1.0.3 =
+* [Security-Fix] Improved access checks so Kanban Staff can only comment on and change tasks on boards they are a member of.
+* [Improvement] New tasks are assigned to the board's team members.
+* [Bug-Fix] Board managers and task-completion staff selections now save when everyone is unticked.
+* [Bug-Fix] Notifications are marked as read when opened.
+* [Bug-Fix] A task assigned to several people now counts as completed only for the person who completed it.
+* [Bug-Fix] Staff assigned as board managers can access and manage their board's tasks.
 
 = 1.0.2 =
 * [Bug-Fix] Improved the Kanbanz Pro updater.

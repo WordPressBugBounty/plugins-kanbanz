@@ -91,7 +91,7 @@ function kanbanz_render_board_view($board_id) {
 		'ticket_url_base'   => kanbanz_get_ticket_url_base(),
 		'terminalStatus'         => kanbanz_get_board_terminal_status($board_id),
 		'canCompleteTasks'       => kanbanz_user_can_complete_tasks($board_id),
-		'canManageBoard'         => ($role === 'admin' || ($role === 'manager' && kanbanz_user_can_access_board($board_id))),
+		'canManageBoard'         => ($role === 'admin' || ($role === 'manager' && kanbanz_user_can_access_board($board_id)) || kanbanz_user_is_board_manager($board_id)),
 		'boardManagers'          => kanbanz_get_board_managers($board_id),
 		'completionMode'         => get_post_meta($board_id, 'kanbanz_completion_mode', true) ?: 'everyone',
 		'completionAllowedUsers' => get_post_meta($board_id, 'kanbanz_completion_allowed_users', true) ?: array(),

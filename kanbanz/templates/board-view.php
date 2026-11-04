@@ -57,7 +57,7 @@ $display_name = isset($display_name) ? $display_name : wp_get_current_user()->di
 			<span class="dashicons dashicons-list-view" aria-hidden="true"></span> <?php esc_html_e('List', 'kanbanz'); ?>
 		</button>
 	</div>
-	<?php if ($role === 'admin' || $role === 'manager'): ?>
+	<?php if ($role === 'admin' || $role === 'manager' || kanbanz_user_is_board_manager($board_id)): ?>
 	<button type="button" class="kanbanz-btn kanbanz-btn--primary kanbanz-btn--sm" id="kanbanz-add-task-btn" aria-label="<?php esc_attr_e('New task', 'kanbanz'); ?>">
 		<span class="dashicons dashicons-plus-alt2" aria-hidden="true"></span>
 		<?php esc_html_e('New Task', 'kanbanz'); ?>
@@ -514,7 +514,7 @@ $display_name = isset($display_name) ? $display_name : wp_get_current_user()->di
 
 					<div id="kanbanz-custom-completers-wrap" class="kanbanz-settings__checklist" role="group" aria-label="<?php esc_attr_e('Staff allowed to complete tasks', 'kanbanz'); ?>" style="display:<?php echo ($cur_comp_mode === 'custom') ? 'block' : 'none'; ?>;">
 						<?php
-						$filter_staff = kanbanz_get_users_for_filter($board_id);
+						$filter_staff = kanbanz_get_completion_candidates($board_id);
 						foreach ($filter_staff as $st):
 							$is_checked = in_array($st['username'], $cur_allowed_staff, true) || in_array($st['id'], $cur_allowed_staff) || in_array((string)$st['id'], $cur_allowed_staff, true);
 						?>

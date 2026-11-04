@@ -73,6 +73,11 @@ function kanbanz_get_accessible_boards($args = []) {
 			'value'   => serialize($username),
 			'compare' => 'LIKE',
 		);
+		$meta_query[] = array(
+			'key'     => 'kanbanz_board_managers',
+			'value'   => serialize($username),
+			'compare' => 'LIKE',
+		);
 		// Department-less boards with no team are open to all staff — mirrors
 		// kanbanz_user_can_access_board(), so the listing shows exactly what the
 		// user can actually open.
@@ -102,6 +107,11 @@ function kanbanz_get_accessible_boards($args = []) {
 			'value'   => serialize($username),
 			'compare' => 'LIKE',
 		);
+		$meta_query[] = array(
+			'key'     => 'kanbanz_board_managers',
+			'value'   => serialize($username),
+			'compare' => 'LIKE',
+		);
 		// Department-less boards with no team are open to all staff — mirrors
 		// kanbanz_user_can_access_board(), so the listing shows exactly what the
 		// user can actually open.
@@ -127,9 +137,30 @@ function kanbanz_get_accessible_boards($args = []) {
 	return $board_ids;
 }
 
+/**
+ * Whether $user (default: current) is an explicitly assigned manager of the
+ * board (Board Managers setting or board lead).
+ */
+function kanbanz_user_is_board_manager($board_id, $user = null) {
+	if (!$user) $user = wp_get_current_user();
+	if (!$user || empty($user->ID) || empty($board_id)) return false;
+	$lead = get_post_meta($board_id, 'kanbanz_board_assignment', true);
+	if ($lead !== '' && ($lead === $user->user_login || (string)$lead === (string)$user->ID)) return true;
+	$mgrs = get_post_meta($board_id, 'kanbanz_board_managers', true);
+	if (!is_array($mgrs)) return false;
+	return in_array($user->user_login, $mgrs, true) || in_array((string)$user->ID, array_map('strval', $mgrs), true);
+}
+
 function kanbanz_user_can_access_board($board_id) {
+	$board_id = absint($board_id);
+	// Only real boards grant access. Without this, an id of 0 or of any other
+	// post (no department, no team) fell through to the "open to all staff"
+	// rule below and returned true.
+	if(!$board_id || get_post_type($board_id) !== 'kanbanz_board') return false;
+
 	$role = kanbanz_get_user_role();
 	if($role === 'admin') return true;
+	if(kanbanz_user_is_board_manager($board_id)) return true;
 
 	$user_id = get_current_user_id();
 	$current_user = wp_get_current_user();
@@ -359,6 +390,8 @@ function kanbanz_get_board_terminal_status($board_id) {
  * Kanbanz_Ajax::kanbanz_user_can_edit_task().
  */
 function kanbanz_user_can_view_task($task_id) {
+	if (get_post_type($task_id) !== 'kanbanz_task') return false;
+
 	$board_id = kanbanz_resolve_board_id($task_id);
 	if ($board_id && kanbanz_user_can_access_board($board_id)) {
 		return true;
@@ -371,6 +404,18 @@ function kanbanz_user_can_view_task($task_id) {
 	if (!is_array($assigned)) $assigned = !empty($assigned) ? array($assigned) : array();
 
 	return in_array($username, array_map('strval', $assigned), true);
+}
+
+/**
+ * Whether the current user may work on a task (comment, attach, label,
+ * subtasks): it must be a kanbanz_task on a board the user can access.
+ * Stricter than kanbanz_user_can_view_task() — assignment alone does not
+ * cross a board's membership boundary for writes.
+ */
+function kanbanz_user_can_access_task($task_id) {
+	if (get_post_type($task_id) !== 'kanbanz_task') return false;
+	$board_id = kanbanz_resolve_board_id($task_id);
+	return $board_id && kanbanz_user_can_access_board($board_id);
 }
 
 /**
@@ -679,6 +724,13 @@ function kanbanz_get_eligible_assignees($board_id = 0) {
  * @param int $board_id Optional board ID.
  * @return array
  */
+function kanbanz_get_completion_candidates($board_id = 0) {
+	return array_values(array_filter(kanbanz_get_eligible_assignees($board_id), function($u) {
+		$wp_user = get_user_by('id', $u['id']);
+		return $wp_user && in_array('kanbanz_staff', (array) $wp_user->roles, true);
+	}));
+}
+
 function kanbanz_get_users_for_filter($board_id = 0) {
 	return kanbanz_get_eligible_assignees($board_id);
 }
@@ -1470,28 +1522,75 @@ function kanbanz_get_user_accessible_boards() {
  * team member of. Board team membership still gates the regular board view
  * and the org-wide Analytics page; this only affects a user's own task list.
  */
+/**
+ * Record who moved a task into its board's terminal ("done") status.
+ * Without this, a task assigned to several people counted as completed for
+ * every assignee as soon as any one of them finished it.
+ */
+add_action('added_post_meta', 'kanbanz_track_task_completer', 10, 4);
+add_action('updated_post_meta', 'kanbanz_track_task_completer', 10, 4);
+function kanbanz_track_task_completer($meta_id, $post_id, $meta_key, $value) {
+	if ($meta_key !== 'task_status') return;
+	$post = get_post($post_id);
+	if (!$post || $post->post_type !== 'kanbanz_task' || empty($post->post_parent)) return;
+
+	$terminal = kanbanz_get_board_terminal_status($post->post_parent);
+	$terminal = !empty($terminal) ? $terminal : 'Completed';
+	if (is_string($value) && $value !== '' && strtolower($value) === strtolower($terminal)) {
+		$user = wp_get_current_user();
+		if ($user && $user->ID) {
+			update_post_meta($post_id, 'kanbanz_completed_by', $user->user_login);
+		}
+	} else {
+		delete_post_meta($post_id, 'kanbanz_completed_by');
+	}
+}
+
+/**
+ * Of a completed task's assignees, the ones who get credit for completing it:
+ * the person who completed it when they are an assignee, otherwise everyone
+ * assigned (legacy tasks, or one finished on the assignees' behalf).
+ */
+function kanbanz_completed_task_credit($task_id, $assigned) {
+	$assigned = array_values((array) $assigned);
+	$by = get_post_meta($task_id, 'kanbanz_completed_by', true);
+	if ($by !== '' && in_array($by, $assigned, true)) return array($by);
+	return $assigned;
+}
+
 function kanbanz_get_my_tasks_candidates($args) {
 	$current_user = wp_get_current_user();
 	$username = $current_user->user_login;
-
-	$meta_query = array(
-		array('relation' => 'OR',
-			array('key' => 'kanbanz_assigned_staff', 'value' => $username, 'compare' => 'LIKE'),
-			array('key' => 'deskuss_assigned_staff', 'value' => $username, 'compare' => 'LIKE'),
-		),
-	);
 
 	$query_args = array(
 		'post_type'      => 'kanbanz_task',
 		'post_status'    => 'publish',
 		'posts_per_page' => -1,
-		'meta_query'     => $meta_query,
 		'orderby'        => 'modified',
 		'order'          => 'DESC',
 	);
 
-	if(!empty($args['board_id'])) {
-		$query_args['post_parent'] = absint($args['board_id']);
+	// 'team' scope (admins/managers): every task on the boards the user can
+	// access, not just the ones assigned to them.
+	if(isset($args['scope']) && $args['scope'] === 'team') {
+		if(!empty($args['board_id'])) {
+			if(!kanbanz_user_can_access_board($args['board_id'])) return array();
+			$query_args['post_parent'] = absint($args['board_id']);
+		} else {
+			$boards = kanbanz_get_user_accessible_boards();
+			if(empty($boards)) return array();
+			$query_args['post_parent__in'] = array_map('intval', $boards);
+		}
+	} else {
+		$query_args['meta_query'] = array(
+			array('relation' => 'OR',
+				array('key' => 'kanbanz_assigned_staff', 'value' => $username, 'compare' => 'LIKE'),
+				array('key' => 'deskuss_assigned_staff', 'value' => $username, 'compare' => 'LIKE'),
+			),
+		);
+		if(!empty($args['board_id'])) {
+			$query_args['post_parent'] = absint($args['board_id']);
+		}
 	}
 	if(!empty($args['search'])) {
 		$query_args['s'] = sanitize_text_field($args['search']);
@@ -1524,6 +1623,7 @@ function kanbanz_get_my_completed_tasks($args = array()) {
 		'search'     => '',
 		'page'       => 1,
 		'per_page'   => 20,
+		'scope'      => 'mine',
 	);
 	$args = wp_parse_args($args, $defaults);
 
@@ -1542,6 +1642,10 @@ function kanbanz_get_my_completed_tasks($args = array()) {
 	foreach($candidates as $post) {
 		if(!kanbanz_task_is_completed($post, $terminal_cache)) continue;
 
+		$post_assigned = kanbanz_get_task_assigned_staff($post->ID);
+		if(!is_array($post_assigned)) $post_assigned = !empty($post_assigned) ? array($post_assigned) : array();
+		if($args['scope'] !== 'team' && !in_array(wp_get_current_user()->user_login, kanbanz_completed_task_credit($post->ID, $post_assigned), true)) continue;
+
 		if($has_date_range) {
 			$modified_ts = strtotime($post->post_modified);
 			if($modified_ts < $start_ts || $modified_ts > $end_ts) continue;
@@ -1555,6 +1659,7 @@ function kanbanz_get_my_completed_tasks($args = array()) {
 			'due_date' => get_post_meta($post->ID, 'due_date', true),
 			'board_id' => $post->post_parent,
 			'modified' => $post->post_modified,
+			'assigned' => array_values(array_filter($post_assigned)),
 		);
 	}
 
@@ -1583,6 +1688,7 @@ function kanbanz_get_my_pending_tasks($args = array()) {
 		'search'     => '',
 		'page'       => 1,
 		'per_page'   => 20,
+		'scope'      => 'mine',
 	);
 	$args = wp_parse_args($args, $defaults);
 
@@ -1597,6 +1703,9 @@ function kanbanz_get_my_pending_tasks($args = array()) {
 	foreach($candidates as $post) {
 		if(kanbanz_task_is_completed($post, $terminal_cache)) continue;
 
+		$post_assigned = kanbanz_get_task_assigned_staff($post->ID);
+		if(!is_array($post_assigned)) $post_assigned = !empty($post_assigned) ? array($post_assigned) : array();
+
 		$matched[] = array(
 			'id'       => $post->ID,
 			'title'    => $post->post_title,
@@ -1605,6 +1714,7 @@ function kanbanz_get_my_pending_tasks($args = array()) {
 			'due_date' => get_post_meta($post->ID, 'due_date', true),
 			'board_id' => $post->post_parent,
 			'modified' => $post->post_modified,
+			'assigned' => array_values(array_filter($post_assigned)),
 		);
 	}
 
@@ -2266,6 +2376,7 @@ function kanbanz_get_analytics_data($args = array()) {
 	$board_id   = intval($args['board_id']);
 	$staff_filter = sanitize_text_field($args['staff_filter']);
 	$user_id_filter = intval($args['user_id']);
+	$u_login = '';
 
 	$where = array("p.post_type = 'kanbanz_task'", "p.post_status = 'publish'");
 
@@ -2411,6 +2522,14 @@ function kanbanz_get_analytics_data($args = array()) {
 		$is_completed = (strtolower($status) === strtolower($terminal_status_cache[$board_id_of_task]));
 		$is_overdue   = (!empty($due_date) && strtotime($due_date) < $now_ts && !$is_completed);
 
+		// Personal view: a co-assignee who did not complete the task must not
+		// see it counted as their completed task.
+		if ($is_completed && $user_id_filter > 0 && !empty($u_login) && in_array($u_login, $assigned, true)
+			&& !in_array($u_login, kanbanz_completed_task_credit($t->ID, $assigned), true)
+			&& intval($t->post_author) !== $user_id_filter) {
+			continue;
+		}
+
 		$created_in_range   = ($created_ts >= $start_ts && $created_ts <= $end_ts);
 		$completed_in_range = ($is_completed && $modified_ts >= $start_ts && $modified_ts <= $end_ts);
 
@@ -2449,7 +2568,9 @@ function kanbanz_get_analytics_data($args = array()) {
 			}
 		}
 
+		$credited = $is_completed ? kanbanz_completed_task_credit($t->ID, $assigned) : $assigned;
 		foreach ($assigned as $username) {
+			if ($is_completed && !in_array($username, $credited, true)) continue;
 			if (!isset($staff_data[$username])) {
 				$u_obj = isset($user_map[$username]) ? $user_map[$username] : null;
 				$staff_data[$username] = array(

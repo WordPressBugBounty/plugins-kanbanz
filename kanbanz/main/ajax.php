@@ -82,9 +82,12 @@ class Kanbanz_Ajax {
 		$post = get_post($task_id);
 		if (!$post || $post->post_type !== 'kanbanz_task') return false;
 
+		// Subtasks hang off a task, not a board — resolve the real board.
+		$board_id = kanbanz_resolve_board_id($task_id);
 		if ($role === 'manager') {
-			return kanbanz_user_can_access_board($post->post_parent);
+			return kanbanz_user_can_access_board($board_id);
 		}
+		if (kanbanz_user_is_board_manager($board_id) && kanbanz_user_can_access_board($board_id)) return true;
 		if ($role === 'staff') {
 			$staff_info = kanbanz_get_user_info(get_current_user_id());
 			if (empty($staff_info)) return false;
@@ -100,6 +103,18 @@ class Kanbanz_Ajax {
 	private function deskess_require_task_edit($task_id) {
 		if (!$this->kanbanz_user_can_edit_task($task_id)) {
 			wp_send_json_error(['message' => __('You do not have permission to edit this task.', 'kanbanz')]);
+		}
+	}
+
+	private function kanbanz_require_task_access($task_id) {
+		if (!kanbanz_user_can_access_task($task_id)) {
+			wp_send_json_error(['message' => __('You do not have access to this task.', 'kanbanz')]);
+		}
+	}
+
+	private function kanbanz_require_board_access($board_id) {
+		if (!kanbanz_user_can_access_board($board_id)) {
+			wp_send_json_error(['message' => __('You do not have access to this board.', 'kanbanz')]);
 		}
 	}
 
@@ -192,6 +207,7 @@ class Kanbanz_Ajax {
 		if (empty($status) || $board_id === 0) {
 			wp_send_json_error(['message' => __('Invalid status or board ID', 'kanbanz')]);
 		}
+		$this->kanbanz_require_board_access($board_id);
 
 		// Get current statuses
 		$statuses = get_post_meta($board_id, 'board_statuses', true);
@@ -290,6 +306,7 @@ class Kanbanz_Ajax {
 		if (empty($task) || $board_id === 0 || empty($status)) {
 			wp_send_json_error(['message' => __('Invalid task name, board ID, or status', 'kanbanz')]);
 		}
+		$this->kanbanz_require_board_access($board_id);
 
 		$args = array(
 			'post_type'      => 'kanbanz_task',
@@ -320,6 +337,15 @@ class Kanbanz_Ajax {
 		}
 
 		update_post_meta($post_id, 'task_status', $status);
+
+		// New tasks start assigned to every member of the board's team, so
+		// they show up in My Tasks and Staff Performance instead of being
+		// invisible to both until someone assigns them by hand.
+		$board_members = array_values(array_filter((array) kanbanz_board_team($board_id)));
+		if (!empty($board_members)) {
+			update_post_meta($post_id, 'kanbanz_assigned_staff', $board_members);
+		}
+		
 		$post = get_post($post_id);
 
 		if (!$post) {
@@ -752,13 +778,17 @@ class Kanbanz_Ajax {
 	public function kanbanz_remove_board(){
 		check_ajax_referer('kanbanz_nonce','_wpnonce');
 
-		if ( ! current_user_can( 'delete_posts' ) ) {
+		// 'delete_posts' is a generic WP capability (Contributors/Authors have
+		// it) and the id was never checked to be a board, so it allowed trashing
+		// any post on the site. Boards are created by admins only, and the
+		// Delete board button is shown to admins only — enforce the same here.
+		if (kanbanz_get_user_role() !== 'admin') {
 			wp_send_json_error(['message' => __('You do not have sufficient permission', 'kanbanz')]);
 		}
 
 		$post_id = isset( $_POST['board_id'] ) ? absint( $_POST['board_id'] ) : 0;
 
-		if (!$post_id) {
+		if (!$post_id || get_post_type($post_id) !== 'kanbanz_board') {
 			wp_send_json_error(['message' => __('Invalid board ID', 'kanbanz')]);
 		}
 
@@ -792,6 +822,11 @@ class Kanbanz_Ajax {
 		if (!$user->exists()) {
 			wp_send_json_error(['message' => __('User not logged in.', 'kanbanz')]);
 		}
+
+		// The kanbanz_staff cap only says "is a Kanbanz user". Without this any
+		// staff member could comment on (and trigger notifications for) a task
+		// on a restricted board they are not a member of, or on any other post.
+		$this->kanbanz_require_task_access($task_id);
 
 		// Resolve board_id (walk up parent chain for subtasks)
 		$board_id = kanbanz_resolve_board_id($task_id);
@@ -902,13 +937,23 @@ class Kanbanz_Ajax {
 		$task_id = isset($_POST['task_id']) ? intval($_POST['task_id']) : 0;
 		$board_id = isset($_POST['board_id']) ? intval($_POST['board_id']) : 0;
 
-		$board_query = new WP_Query(array(
-			'post_type'      => 'kanbanz_board',
-			'post_status'    => array('publish', 'draft', 'pending'),
-			'posts_per_page' => -1, // phpcs:ignore
-		));
+		$this->kanbanz_require_board_access($board_id);
 
-		$arranged = $this->build_tree($board_query->posts);
+		// Only list boards the caller can access — this previously returned
+		// every board on the site (titles and descriptions) to any staff user.
+		$accessible_ids = kanbanz_get_accessible_boards(array('posts_per_page' => -1));
+		$board_posts = array();
+		if (!empty($accessible_ids)) {
+			$board_query = new WP_Query(array(
+				'post_type'      => 'kanbanz_board',
+				'post_status'    => array('publish', 'draft', 'pending'),
+				'post__in'       => $accessible_ids,
+				'posts_per_page' => -1, // phpcs:ignore
+			));
+			$board_posts = $board_query->posts;
+		}
+
+		$arranged = $this->build_tree($board_posts);
 		$all_status = get_post_meta($board_id, 'board_statuses', true);
 
 		wp_send_json_success([
@@ -927,6 +972,7 @@ class Kanbanz_Ajax {
 		if (!$board_id) {
 			wp_send_json_error(['message' => __('Invalid board ID.', 'kanbanz')]);
 		}
+		$this->kanbanz_require_board_access($board_id);
 
 		$all_status = get_post_meta($board_id, 'board_statuses', true);
 
@@ -1204,7 +1250,8 @@ class Kanbanz_Ajax {
 		}
 
 		$board_id = intval($_POST['board_id']);
-		$order = array_map('sanitize_text_field', wp_unslash($_POST['order']));
+		$this->kanbanz_require_board_access($board_id);
+		$order = array_map('sanitize_text_field', (array) wp_unslash($_POST['order']));
 
 		if (empty($order)) {
 			wp_send_json_error(['message' => __('Status order is empty.', 'kanbanz')]);
@@ -1510,11 +1557,18 @@ class Kanbanz_Ajax {
 		$this->kanbanz_require_cap('kanbanz_staff');
 		$search_query =  isset($_POST['val']) ? sanitize_text_field(wp_unslash($_POST['val'])) : '';
 
+		// Restrict results to boards the caller can access.
+		$accessible_ids = kanbanz_get_accessible_boards(array('posts_per_page' => -1));
+		if (empty($accessible_ids)) {
+			wp_send_json_error(['message' => __('Board not found.', 'kanbanz')]);
+		}
+
 		$args = [
 			'post_type'      => 'kanbanz_board',
 			'posts_per_page' => 5,
 			's'              => $search_query,
 			'post_status'    => 'publish',
+			'post__in'       => $accessible_ids,
 		];
 
 		$query = new WP_Query($args);
@@ -1616,7 +1670,7 @@ class Kanbanz_Ajax {
 
 		// Get the board for this task (walk up parent chain for subtasks)
 		$board_id = kanbanz_resolve_board_id($post_id);
-		if (!$board_id) {
+		if (!$board_id || get_post_type($post_id) !== 'kanbanz_task') {
 			wp_send_json_error(['message' => __('Task not found in a board', 'kanbanz')]);
 		}
 
@@ -1628,34 +1682,6 @@ class Kanbanz_Ajax {
 			wp_send_json_error(['message' => __('You do not have access to this board.', 'kanbanz')]);
 		}
 
-		// Manager can only assign users within their department
-		if ($role === 'manager') {
-			$user_id = get_current_user_id();
-			$staff_info = kanbanz_get_user_info($user_id);
-			
-			if (!empty($staff_info)) {
-				$dept_ids = Dept::objects()
-					->filter(['manager_id' => $staff_info->member_id])
-					->values_flat('dept_id');
-				$dept_ids_array = array_column($dept_ids, 'dept_id');
-				
-				// Check if task is in manager's department
-				$task_dept_id = get_post_meta($board_id, 'deskuss_dept_link', true);
-				if (!in_array($task_dept_id, $dept_ids_array)) {
-					wp_send_json_error(['message' => __('You can only assign tasks in your department', 'kanbanz')]);
-				}
-				
-				// Verify the user being assigned is in the same department
-				$assignee_info = kanbanz_get_user_info($staff_slug);
-				if (!empty($assignee_info)) {
-					$assignee_dept_id = $assignee_info->dept_id;
-					if (!in_array($assignee_dept_id, $dept_ids_array)) {
-						wp_send_json_error(['message' => __('You can only assign users from your department', 'kanbanz')]);
-					}
-				}
-			}
-		}
-		
 		$all_assigned_staff = kanbanz_get_task_assigned_staff($post_id);
 
 		if (empty($all_assigned_staff) || !is_array($all_assigned_staff)) {
@@ -1663,6 +1689,12 @@ class Kanbanz_Ajax {
 		}
 
 		$is_new_assignee = !in_array($staff_slug, $all_assigned_staff);
+
+		// Only eligible users can be added; removing an existing (possibly
+		// legacy) assignee is always allowed.
+		if ($is_new_assignee && !in_array($staff_slug, wp_list_pluck(kanbanz_get_eligible_assignees($board_id), 'username'), true)) {
+			wp_send_json_error(['message' => __('Invalid user', 'kanbanz')]);
+		}
 		if (!$is_new_assignee) {
 			$all_assigned_staff = array_diff($all_assigned_staff, array($staff_slug)); // Remove staff slug
 		} else {
@@ -1782,6 +1814,7 @@ class Kanbanz_Ajax {
 		if (empty($post_id)) {
 			wp_send_json_error(['message' => __('Invalid post ID.', 'kanbanz')]);
 		}
+		$this->kanbanz_require_task_access($post_id);
 
 		$allowed_types = ['jpg', 'jpeg', 'png', 'gif', 'pdf', 'zip', 'docx', 'doc', 'xlsx', 'csv', 'txt'];
 
@@ -1879,10 +1912,11 @@ class Kanbanz_Ajax {
 		if (!$task_id) {
 			wp_send_json_error(['message' => __('Invalid task ID.', 'kanbanz')]);
 		}
+		$this->kanbanz_require_task_access($task_id);
 
 		// Sanitize subtasks
 		$sanitized = [];
-		foreach ($subtasks as $st) {
+		foreach ((array) $subtasks as $st) {
 			if (empty($st['text'])) continue;
 			$sanitized[] = [
 				'id'   => !empty($st['id']) ? sanitize_text_field($st['id']) : uniqid('st_'),
@@ -1909,7 +1943,8 @@ class Kanbanz_Ajax {
 		if (!$task_id) {
 			wp_send_json_error(['message' => __('Invalid task ID.', 'kanbanz')]);
 		}
-        
+		$this->kanbanz_require_task_access($task_id);
+
 		$current_user = wp_get_current_user();
 		$activity = get_post_meta($task_id, 'kanbanz_activity', true) ?: [];
 		$new_entry = [
@@ -1943,9 +1978,10 @@ class Kanbanz_Ajax {
 		if (!$task_id) {
 			wp_send_json_error(['message' => __('Invalid task ID.', 'kanbanz')]);
 		}
-        
+		$this->kanbanz_require_task_access($task_id);
+
 		$sanitized = [];
-		foreach ($labels as $label) {
+		foreach ((array) $labels as $label) {
 			if (empty($label['text'])) continue;
 			$sanitized[] = [
 				'text'       => sanitize_text_field($label['text']),
@@ -2053,7 +2089,10 @@ class Kanbanz_Ajax {
 		if (!$task_id || !$attachment_id) {
 			wp_send_json_error(['message' => __('Invalid task or attachment ID.', 'kanbanz')]);
 		}
-        
+		// Without this, any staff user could permanently delete attachments
+		// from tasks on boards they cannot access.
+		$this->kanbanz_require_task_access($task_id);
+
 		$existing = get_post_meta($task_id, 'kanbanz_attachments', true) ?: [];
 		$new = array_filter($existing, function($id) use ($attachment_id) { return $id != $attachment_id; });
         
@@ -2062,7 +2101,12 @@ class Kanbanz_Ajax {
 		}
 
 		update_post_meta($task_id, 'kanbanz_attachments', $new);
-		wp_delete_attachment($attachment_id, true);
+		// Media Library items can be linked to a task without being owned by
+		// it, so only delete the file itself when the user owns or may delete
+		// it; otherwise it is just unlinked from the task.
+		if (get_post_type($attachment_id) === 'attachment' && (current_user_can('delete_post', $attachment_id) || (int) get_post_field('post_author', $attachment_id) === get_current_user_id())) {
+			wp_delete_attachment($attachment_id, true);
+		}
 
 		wp_send_json_success(['removed' => $attachment_id, 'count' => count($new)]);
 	}
@@ -2174,7 +2218,12 @@ function kanbanz_ajax_attach_media_to_task() {
 	$added_count = 0;
 	foreach ($ids as $att_id) {
 		$clean_id = absint($att_id);
-		if ($clean_id && !in_array($clean_id, $existing)) {
+		// Only real attachments — otherwise any post id could be linked to a
+		// task (and then deleted through kanbanz_remove_attachment).
+		if (!$clean_id || get_post_type($clean_id) !== 'attachment') {
+			continue;
+		}
+		if (!in_array($clean_id, $existing)) {
 			$existing[] = $clean_id;
 			$added_count++;
 		}
@@ -2516,6 +2565,9 @@ function kanbanz_set_wip_limit() {
 	if (!$board_id || empty($status)) {
 		wp_send_json_error(['message' => __('Invalid board or status', 'kanbanz')]);
 	}
+	if (!kanbanz_user_can_access_board($board_id)) {
+		wp_send_json_error(['message' => __('You do not have access to this board.', 'kanbanz')]);
+	}
 
 	$wip_limits = get_post_meta($board_id, 'kanbanz_wip_limits', true);
 	if (!is_array($wip_limits)) $wip_limits = [];
@@ -2567,7 +2619,7 @@ function kanbanz_ajax_mark_notifications_read() {
 	}
 
 	$user_id = get_current_user_id();
-	$ids = isset($_POST['notification_ids']) && is_array($_POST['notification_ids']) ? array_map('absint', wp_unslash($_POST['notification_ids'])) : [];
+	$ids = isset($_POST['notification_ids']) && is_array($_POST['notification_ids']) ? array_map('sanitize_text_field', wp_unslash($_POST['notification_ids'])) : [];
 
 	kanbanz_mark_notifications_read($user_id, $ids);
 
@@ -2589,6 +2641,10 @@ function kanbanz_ajax_load_more_tasks() {
 
 	if (!$board_id || empty($status)) {
 		wp_send_json_error(['message' => __('Invalid board or status.', 'kanbanz')]);
+	}
+	// Returns task cards (titles, assignees, priorities) — needs board access.
+	if (!kanbanz_user_can_access_board($board_id)) {
+		wp_send_json_error(['message' => __('You do not have access to this board.', 'kanbanz')]);
 	}
 
 	$filters = array(
@@ -2690,6 +2746,9 @@ function kanbanz_ajax_search_board_tasks() {
 
 	if (!$board_id) {
 		wp_send_json_error(['message' => __('Invalid board.', 'kanbanz')]);
+	}
+	if (!kanbanz_user_can_access_board($board_id)) {
+		wp_send_json_error(['message' => __('You do not have access to this board.', 'kanbanz')]);
 	}
 
 	$statuses = get_post_meta($board_id, 'board_statuses', true);
@@ -3074,8 +3133,8 @@ function kanbanz_ajax_save_board_settings() {
 	}
 
 	// 2. Custom Allowed Staff
-	if (isset($_POST['allowed_staff'])) {
-		$raw_staff = wp_unslash($_POST['allowed_staff']); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized per item below.
+	if (isset($_POST['allowed_staff']) || isset($_POST['allowed_staff_present'])) {
+		$raw_staff = isset($_POST['allowed_staff']) ? wp_unslash($_POST['allowed_staff']) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized per item below.
 		$allowed = array();
 		if (is_array($raw_staff)) {
 			foreach ($raw_staff as $st) {
@@ -3090,8 +3149,8 @@ function kanbanz_ajax_save_board_settings() {
 
 	// 3. Board Managers, Department Link, and Board Lead (Admin Only)
 	if ($role === 'admin') {
-		if (isset($_POST['board_managers'])) {
-			$raw_mgrs = wp_unslash($_POST['board_managers']); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized per item below.
+		if (isset($_POST['board_managers']) || isset($_POST['board_managers_present'])) {
+			$raw_mgrs = isset($_POST['board_managers']) ? wp_unslash($_POST['board_managers']) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized per item below.
 			$mgrs = array();
 			if (is_array($raw_mgrs)) {
 				foreach ($raw_mgrs as $m) {
