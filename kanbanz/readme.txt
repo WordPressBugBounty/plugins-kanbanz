@@ -4,7 +4,7 @@ Tags: kanban, project management, task management, task-tracking, productivity
 Requires at least: 5.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.3
+Stable tag: 1.0.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -112,6 +112,13 @@ Nothing is deleted. Boards and tasks are stored as custom post types and remain 
 6. The settings screen, with notification and permission options.
 
 == Changelog ==
+
+= 1.0.4 =
+* [Security-Fix] Kanban Staff can no longer rename, edit or delete tasks they created or are assigned to on boards they no longer have access to.
+* [Security-Fix] Label and board layout settings now check that the user can access the board or task.
+* [Security-Fix] Fixed a stored XSS issue in Markdown links in task descriptions.
+* [Bug-Fix] Saving a custom label no longer shows a PHP warning when no task labels exist yet.
+* [Bug-Fix] Removed an unused task-label action that could erase a user's custom labels.
 
 = 1.0.3 =
 * [Security-Fix] Improved access checks so Kanban Staff can only comment on and change tasks on boards they are a member of.

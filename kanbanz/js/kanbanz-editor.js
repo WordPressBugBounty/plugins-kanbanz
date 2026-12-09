@@ -22,10 +22,11 @@
 	}
 
 	// --- Utilities ---
+	// Must encode quotes too: output may land inside attribute values (e.g. Markdown link hrefs).
 	function escHtml(str) {
-		var div = document.createElement('div');
-		div.textContent = str || '';
-		return div.innerHTML;
+		return String(str == null ? '' : str).replace(/[&<>"']/g, function(c) {
+			return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+		});
 	}
 
 	function escAttr(str) {
@@ -1756,7 +1757,8 @@
 		// Clean up adjacent list closures
 		html = html.replace(/<\/ul>\s*<ul[^>]*>/g, '');
 		// Links: [text](https://...)
-		html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+		// URL charset excludes quotes/whitespace/angle brackets so it can never break out of the href attribute.
+		html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)"'<>]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
 		// Newlines & paragraphs
 		html = html.replace(/\n\n+/g, '<br><br>');
 		html = html.replace(/\n/g, '<br>');

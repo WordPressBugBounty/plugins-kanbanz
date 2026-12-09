@@ -38,7 +38,6 @@ class Kanbanz_Ajax {
 		add_action('wp_ajax_kanbanz_get_labels', array($this, 'kanbanz_get_labels')); 
 		add_action('wp_ajax_kanbanz_save_custom_label', array($this, 'kanbanz_save_custom_label')); 
 		add_action('wp_ajax_kanbanz_delete_custom_label', array($this, 'kanbanz_delete_custom_label')); 
-		add_action('wp_ajax_kanbanz_add_task_label', array($this, 'kanbanz_add_task_label')); 
 		add_action('wp_ajax_kanbanz_board_layout', array($this, 'kanbanz_board_layout')); 
 		add_action('wp_ajax_kanbanz_label_element', array($this, 'kanbanz_label_element')); 
 		add_action('wp_ajax_kanbanz_board_search', array($this, 'kanbanz_board_search')); 
@@ -89,6 +88,11 @@ class Kanbanz_Ajax {
 		}
 		if (kanbanz_user_is_board_manager($board_id) && kanbanz_user_can_access_board($board_id)) return true;
 		if ($role === 'staff') {
+			// Authorship and assignment only count on a board the user can
+			// still access — otherwise a user removed from a board's team (or
+			// whose open board was later made private) kept edit/delete rights
+			// over their old tasks.
+			if (!kanbanz_user_can_access_board($board_id)) return false;
 			$staff_info = kanbanz_get_user_info(get_current_user_id());
 			if (empty($staff_info)) return false;
 			$username = $staff_info->member_username;
@@ -1309,6 +1313,12 @@ class Kanbanz_Ajax {
 
 		$board_id = isset($_POST['board_id']) ? intval($_POST['board_id']) : 0;
 		$task_id = isset($_POST['task_id']) ? intval($_POST['task_id']) : 0;
+		if ($board_id) {
+			$this->kanbanz_require_board_access($board_id);
+		}
+		if ($task_id) {
+			$this->kanbanz_require_task_access($task_id);
+		}
 		$custom_labels = get_user_meta($user_id, 'kanbanz_custom_labels', true);
 		$tasks_labels = get_user_meta($user_id, 'kanbanz_task_labels', true);
 
@@ -1355,6 +1365,7 @@ class Kanbanz_Ajax {
 			wp_send_json_error(['message' => __('Board ID is required.', 'kanbanz')]);
 			return;
 		}
+		$this->kanbanz_require_board_access($post_id);
 
 		$label_color = isset($_POST['label_color']) ? sanitize_text_field(wp_unslash($_POST['label_color'])) : '';
 		$title = isset($_POST['val']) ? sanitize_text_field(wp_unslash($_POST['val'])) : '';
@@ -1368,6 +1379,7 @@ class Kanbanz_Ajax {
 		$custom_labels = get_user_meta($user_id, 'kanbanz_custom_labels', true);
 		$task_labels = get_user_meta($user_id, 'kanbanz_task_labels', true);
 		$custom_labels = is_array($custom_labels) ? $custom_labels : [];
+		$task_labels = is_array($task_labels) ? $task_labels : [];
 
 		if (!isset($custom_labels[$post_id])) {
 			$custom_labels[$post_id] = [];
@@ -1442,32 +1454,6 @@ class Kanbanz_Ajax {
 		update_user_meta($user_id, 'kanbanz_custom_labels', $all_labels);
 		wp_send_json_success(['message' => __('Label deleted successfully', 'kanbanz')]);
 	}
-	public function kanbanz_add_task_label() {
-		check_ajax_referer('kanbanz_nonce', '_wpnonce');
-		$this->kanbanz_require_cap('kanbanz_staff');
-		$user_id = get_current_user_id();
-
-		if ($user_id === 0) {
-			wp_send_json_error(['message' => __('Error on getting user', 'kanbanz')]);
-			return;
-		}
-		
-		$post_id = isset($_POST['task_id']) ? intval($_POST['task_id']) : 0;
-		
-		if (empty($post_id)) {
-			wp_send_json_error(['message' => __('Error on getting post id', 'kanbanz')]);
-			return;
-		}
-
-		$all_labels = get_user_meta($user_id, 'kanbanz_task_label', true);
-		
-		if(!is_array($all_labels)){
-			$all_labels = array();
-		}
-		
-		update_user_meta($user_id, 'kanbanz_custom_labels', $all_labels);
-		wp_send_json_success(['message' => __('Label saved successfully', 'kanbanz')]);
-	}
 	public function kanbanz_board_layout() {
 		check_ajax_referer('kanbanz_nonce', '_wpnonce');
 		$this->kanbanz_require_cap('kanbanz_staff');
@@ -1485,6 +1471,7 @@ class Kanbanz_Ajax {
 			wp_send_json_error(['message' => __('Error on getting post id', 'kanbanz')]);
 			return;
 		}
+		$this->kanbanz_require_board_access($post_id);
 
 		if (empty($layout)) {
 			wp_send_json_error(['message' => __('Layout does not exist', 'kanbanz')]);
@@ -1521,6 +1508,7 @@ class Kanbanz_Ajax {
 			wp_send_json_error(['message' => __('Error on getting post id', 'kanbanz')]);
 			return;
 		}
+		$this->kanbanz_require_task_access($post_id);
 
 		if (empty($label_color) && empty($content)) {
 			wp_send_json_error(['message' => __('There is something gone error', 'kanbanz')]);
